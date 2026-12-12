@@ -23,7 +23,6 @@ import android.telephony.TelephonyManager
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
-import android.widget.TextView
 import android.widget.Toast
 import java.util.Locale
 
@@ -33,13 +32,14 @@ class BearService : Service() {
     }
 
     private lateinit var wm: WindowManager
-    private var bear: TextView? = null
+    private var bear: AvatarView? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var callReceiver: BroadcastReceiver? = null
     private var ringing = false
     private var announced = false
     private val handler = Handler(Looper.getMainLooper())
+    private val idleRunnable = Runnable { bear?.setPose("idle") }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -60,7 +60,7 @@ class BearService : Service() {
             }
         }
         if (bear == null) showBear()
-        registerCalls()
+        try { registerCalls() } catch (e: Exception) { }
         return START_STICKY
     }
 
@@ -72,8 +72,15 @@ class BearService : Service() {
         }
     }
 
-    fun setAvatar(a: String) {
-        bear?.text = a
+    private fun savedAvatar(): String =
+        getSharedPreferences("bear", MODE_PRIVATE).getString("avatar_id", "bear1") ?: "bear1"
+
+    fun setAvatar(id: String) {
+        bear?.setAvatar(id, true)
+    }
+
+    fun refreshAvatar() {
+        bear?.setAvatar(savedAvatar(), false)
     }
 
     private fun quiet(): Boolean {
@@ -83,6 +90,16 @@ class BearService : Service() {
         return nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
     }
 
+    private fun react() {
+        val b = bear ?: return
+        b.setPose("typing")
+        b.animate().scaleX(1.25f).scaleY(1.25f).setDuration(200).withEndAction {
+            b.animate().scaleX(1f).scaleY(1f).setDuration(200).start()
+        }.start()
+        handler.removeCallbacks(idleRunnable)
+        handler.postDelayed(idleRunnable, 5000)
+    }
+
     fun onNotification(title: String, text: String) {
         if (quiet()) return
         val phrase = listOf("Уведомление", title, text)
@@ -90,10 +107,7 @@ class BearService : Service() {
             .joinToString(". ")
             .take(300)
         say(phrase, TextToSpeech.QUEUE_ADD)
-        bear?.animate()
-            ?.scaleX(1.4f)?.scaleY(1.4f)?.setDuration(200)
-            ?.withEndAction { bear?.animate()?.scaleX(1f)?.scaleY(1f)?.setDuration(200)?.start() }
-            ?.start()
+        react()
     }
 
     private fun contactName(number: String): String? {
@@ -116,10 +130,7 @@ class BearService : Service() {
             "Звонит " + (name ?: number.filter { it.isDigit() }.toList().joinToString(" "))
         }
         say(phrase)
-        bear?.animate()
-            ?.scaleX(1.4f)?.scaleY(1.4f)?.setDuration(200)
-            ?.withEndAction { bear?.animate()?.scaleX(1f)?.scaleY(1f)?.setDuration(200)?.start() }
-            ?.start()
+        react()
     }
 
     private fun registerCalls() {
@@ -179,11 +190,9 @@ class BearService : Service() {
 
     private fun showBear() {
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val avatar = getSharedPreferences("bear", MODE_PRIVATE).getString("avatar", "🐻") ?: "🐻"
-        val view = TextView(this).apply {
-            text = avatar
-            textSize = 48f
-        }
+        val size = (72 * resources.displayMetrics.density).toInt()
+        val view = AvatarView(this, size)
+        view.setAvatar(savedAvatar(), false)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -241,6 +250,7 @@ class BearService : Service() {
 
     override fun onDestroy() {
         instance = null
+        handler.removeCallbacksAndMessages(null)
         callReceiver?.let { unregisterReceiver(it) }
         callReceiver = null
         tts?.shutdown()
