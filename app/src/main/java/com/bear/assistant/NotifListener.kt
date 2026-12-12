@@ -2,15 +2,50 @@ package com.bear.assistant
 
 import android.Manifest
 import android.app.Notification
+import android.content.ComponentName
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.ContactsContract
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class NotifListener : NotificationListenerService() {
+    companion object {
+        var connected = false
+        var lastInfo = "ещё ничего не получено"
+    }
+
+    override fun onListenerConnected() {
+        connected = true
+        try {
+            startForegroundService(Intent(this, BearService::class.java))
+        } catch (e: Exception) {
+        }
+    }
+
+    override fun onListenerDisconnected() {
+        connected = false
+        try {
+            NotificationListenerService.requestRebind(ComponentName(this, NotifListener::class.java))
+        } catch (e: Exception) {
+        }
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName == packageName) return
+        val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        lastInfo = "$time ${sbn.packageName}"
+        if (BearService.instance == null) {
+            lastInfo += " (служба не была запущена)"
+            try {
+                startForegroundService(Intent(this, BearService::class.java))
+            } catch (e: Exception) {
+            }
+        }
         val prefs = getSharedPreferences("bear", MODE_PRIVATE)
         val muted = prefs.getStringSet("muted", emptySet()) ?: emptySet()
         if (sbn.packageName in muted) return
