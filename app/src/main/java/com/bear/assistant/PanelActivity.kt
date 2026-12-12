@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -15,7 +16,6 @@ import android.widget.TextView
 
 class PanelActivity : Activity() {
     private var screen = "menu"
-    private val avatars = listOf("🐻", "🐼", "🧸", "🦊", "🐱", "🐶", "🐰", "🦁", "🐸", "🤖")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(
@@ -33,6 +33,9 @@ class PanelActivity : Activity() {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun avatarId(): String =
+        getSharedPreferences("bear", MODE_PRIVATE).getString("avatar_id", "bear1") ?: "bear1"
 
     private fun column(): LinearLayout =
         LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -64,7 +67,14 @@ class PanelActivity : Activity() {
     private fun showMenu() {
         screen = "menu"
         val c = column()
-        c.addView(title("🐻 Медвежонок"))
+        val av = AvatarView(this, dp(120))
+        av.setAvatar(avatarId(), false)
+        c.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(8))
+            addView(av)
+        })
+        c.addView(title("Медвежонок"))
         c.addView(btn("💬 Разговор с Gemini") {
             startActivity(Intent(this, ChatActivity::class.java))
         })
@@ -93,17 +103,36 @@ class PanelActivity : Activity() {
 
     private fun showAvatars() {
         screen = "sub"
+        val p = getSharedPreferences("bear", MODE_PRIVATE)
+        var current = avatarId()
         val c = column()
         c.addView(title("Выбери аватар"))
-        val cur = getSharedPreferences("bear", MODE_PRIVATE).getString("avatar", "🐻")
-        for (a in avatars) {
-            val label = if (a == cur) "$a  ✓" else a
-            c.addView(btn(label) {
-                getSharedPreferences("bear", MODE_PRIVATE).edit().putString("avatar", a).apply()
-                BearService.instance?.setAvatar(a)
-                showAvatars()
-            })
+        val preview = AvatarView(this, dp(140))
+        preview.setAvatar(current, false)
+        c.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(8))
+            addView(preview)
+        })
+        val buttons = ArrayList<Pair<Avatars.Item, Button>>()
+        fun refresh() {
+            for ((item, b) in buttons) {
+                b.text = (if (item.id == current) "✓  " else "") + item.emoji + "  " + item.name
+            }
         }
+        for (a in Avatars.all) {
+            val b = Button(this)
+            b.setOnClickListener {
+                current = a.id
+                p.edit().putString("avatar_id", a.id).apply()
+                preview.setAvatar(a.id, true)
+                BearService.instance?.setAvatar(a.id)
+                refresh()
+            }
+            buttons.add(Pair(a, b))
+            c.addView(b)
+        }
+        refresh()
         c.addView(btn("← Назад") { showMenu() })
         show(c)
     }
@@ -114,15 +143,26 @@ class PanelActivity : Activity() {
         val c = column()
         c.addView(title("Настройки"))
 
+        val diag = TextView(this)
+        diag.text = "Доступ к уведомлениям: " +
+            (if (NotifListener.connected) "подключён ✅" else "НЕ подключён ❌") +
+            "\nСлужба медвежонка: " +
+            (if (BearService.instance != null) "работает ✅" else "не запущена ❌") +
+            "\nПоследнее уведомление: " + NotifListener.lastInfo
+        c.addView(diag)
+        c.addView(btn("🔊 Проверить голос") { BearService.instance?.say("Проверка голоса") })
+
         val theme = CheckBox(this)
         theme.text = "🌙 Тёмная тема (выключено: белая)"
         theme.isChecked = p.getBoolean("dark", false)
         theme.setOnCheckedChangeListener { _, on ->
             p.edit().putBoolean("dark", on).apply()
+            BearService.instance?.refreshAvatar()
             recreate()
         }
         c.addView(theme)
-                val contactsOnly = CheckBox(this)
+
+        val contactsOnly = CheckBox(this)
         contactsOnly.text = "👤 Озвучивать только от контактов"
         contactsOnly.isChecked = p.getBoolean("contacts_only", false)
         contactsOnly.setOnCheckedChangeListener { _, on ->
