@@ -23,7 +23,14 @@ jobs:
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/bear.jks
           KS_PASSWORD: ${{ secrets.KS_PASSWORD }}
-        run: gradle assembleDebug
+        run: |
+          set -o pipefail
+          gradle assembleDebug --console=plain 2>&1 | tee build.log
+      - name: Show errors
+        if: failure()
+        run: |
+          grep '^e: ' build.log | while IFS= read -r line; do echo "::error::$line"; done
+          exit 0
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
