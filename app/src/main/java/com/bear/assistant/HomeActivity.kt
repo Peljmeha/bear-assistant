@@ -1,0 +1,422 @@
+package com.bear.assistant
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.speech.RecognizerIntent
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+
+class HomeActivity : Activity() {
+    companion object {
+        val messages = ArrayList<Pair<Boolean, String>>()
+    }
+
+    private val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+    private val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+
+    private lateinit var avatar: AvatarView
+    private lateinit var status: TextView
+    private lateinit var content: FrameLayout
+    private lateinit var tabs: List<TextView>
+    private var integrations = false
+    private var darkAtStart = false
+    private var chatLog: LinearLayout? = null
+    private var chatScroll: ScrollView? = null
+    private var sendButton: Button? = null
+    private var input: EditText? = null
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun prefs() = getSharedPreferences("bear", MODE_PRIVATE)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        darkAtStart = prefs().getBoolean("dark", false)
+        setTheme(
+            if (darkAtStart) android.R.style.Theme_Material_NoActionBar
+            else android.R.style.Theme_Material_Light_NoActionBar
+        )
+        super.onCreate(savedInstanceState)
+        buildUi()
+        selectTab(0)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (prefs().getBoolean("dark", false) != darkAtStart) {
+            recreate()
+            return
+        }
+        avatar.setAvatar(prefs().getString("avatar_id", "bear1") ?: "bear1", false)
+        if (integrations) showIntegrations()
+    }
+
+    private fun buildUi() {
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+
+        val top = LinearLayout(this)
+        top.gravity = Gravity.CENTER_VERTICAL
+        top.setPadding(dp(8), dp(8), dp(8), 0)
+        val menuBtn = Button(this)
+        menuBtn.text = "☰"
+        menuBtn.setOnClickListener { showMenu() }
+        val title = TextView(this)
+        title.text = "Медвежонок"
+        title.textSize = 20f
+        title.setPadding(dp(12), 0, 0, 0)
+        top.addView(menuBtn)
+        top.addView(title)
+        root.addView(top)
+
+        avatar = AvatarView(this, dp(110))
+        avatar.setAvatar(prefs().getString("avatar_id", "bear1") ?: "bear1", false)
+        status = TextView(this)
+        status.text = "Готов помочь"
+        status.textSize = 14f
+        status.gravity = Gravity.CENTER
+        status.alpha = 0.7f
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.VERTICAL
+        head.gravity = Gravity.CENTER_HORIZONTAL
+        head.setPadding(0, dp(8), 0, dp(8))
+        head.addView(avatar, LinearLayout.LayoutParams(WRAP, WRAP))
+        head.addView(status)
+        root.addView(head)
+
+        content = FrameLayout(this)
+        root.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
+
+        val nav = LinearLayout(this)
+        nav.setPadding(0, dp(6), 0, dp(6))
+        val names = listOf("💬\nЧат", "📰\nЛента", "💡\nИдеи", "✅\nЦели", "📚\nБиблиотека")
+        val list = ArrayList<TextView>()
+        for ((i, n) in names.withIndex()) {
+            val t = TextView(this)
+            t.text = n
+            t.gravity = Gravity.CENTER
+            t.textSize = 12f
+            t.setPadding(0, dp(8), 0, dp(8))
+            t.setOnClickListener { selectTab(i) }
+            nav.addView(t, LinearLayout.LayoutParams(0, WRAP, 1f))
+            list.add(t)
+        }
+        tabs = list
+        root.addView(nav)
+        setContentView(root)
+    }
+
+    private fun highlight(index: Int) {
+        for ((k, t) in tabs.withIndex()) {
+            t.alpha = if (k == index) 1f else 0.5f
+            t.setTypeface(null, if (k == index) Typeface.BOLD else Typeface.NORMAL)
+        }
+    }
+
+    private fun selectTab(i: Int) {
+        integrations = false
+        highlight(i)
+        content.removeAllViews()
+        when (i) {
+            0 -> showChat()
+            1 -> showFeed()
+            2 -> showPlaceholder("💡 Идеи", "Здесь медвежонок будет предлагать идеи и подсказки. Появится вместе с памятью.")
+            3 -> showPlaceholder("✅ Цели", "Здесь будут твои задачи и напоминания. Скоро.")
+            else -> showPlaceholder("📚 Библиотека", "Здесь будет память медвежонка (что он о тебе знает) и заметки. Скоро.")
+        }
+    }
+
+    private fun showMenu() {
+        val items = arrayOf("🔌 Интеграции", "🎭 Аватары", "🔑 API-ключ", "⚙️ Настройки", "⟳ Обновление")
+        AlertDialog.Builder(this)
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> showIntegrations()
+                    1 -> openPanel("avatars")
+                    2 -> openPanel("key")
+                    3 -> openPanel("settings")
+                    else -> openPanel("update")
+                }
+            }
+            .show()
+    }
+
+    private fun openPanel(what: String) {
+        startActivity(Intent(this, PanelActivity::class.java).putExtra("open", what))
+    }
+
+    private fun showPlaceholder(heading: String, message: String) {
+        val c = LinearLayout(this)
+        c.orientation = LinearLayout.VERTICAL
+        c.gravity = Gravity.CENTER
+        c.setPadding(dp(24), dp(24), dp(24), dp(24))
+        val h = TextView(this)
+        h.text = heading
+        h.textSize = 22f
+        h.gravity = Gravity.CENTER
+        val m = TextView(this)
+        m.text = message
+        m.textSize = 15f
+        m.gravity = Gravity.CENTER
+        m.setPadding(0, dp(12), 0, 0)
+        c.addView(h)
+        c.addView(m)
+        content.addView(c)
+    }
+
+    private fun bubble(fromUser: Boolean, msg: String): TextView {
+        val t = TextView(this)
+        t.text = msg
+        t.textSize = 16f
+        t.setTextIsSelectable(true)
+        t.setPadding(dp(12), dp(8), dp(12), dp(8))
+        val bg = GradientDrawable()
+        bg.cornerRadius = dp(14).toFloat()
+        bg.setColor(if (fromUser) 0x442F80ED else 0x33808080)
+        t.background = bg
+        val lp = LinearLayout.LayoutParams(WRAP, WRAP)
+        lp.setMargins(dp(8), dp(4), dp(8), dp(4))
+        lp.gravity = if (fromUser) Gravity.END else Gravity.START
+        t.layoutParams = lp
+        return t
+    }
+
+    private fun scrollDown() {
+        chatScroll?.post { chatScroll?.fullScroll(android.view.View.FOCUS_DOWN) }
+    }
+
+    private fun showChat() {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        val log = LinearLayout(this)
+        log.orientation = LinearLayout.VERTICAL
+        val sc = ScrollView(this)
+        sc.addView(log)
+        chatLog = log
+        chatScroll = sc
+        if (messages.isEmpty()) {
+            log.addView(bubble(false, "Привет! Спроси меня о чём-нибудь 🐻"))
+        }
+        for ((u, m) in messages) log.addView(bubble(u, m))
+        col.addView(sc, LinearLayout.LayoutParams(MATCH, 0, 1f))
+
+        val et = EditText(this)
+        et.hint = "Напиши вопрос"
+        et.maxLines = 4
+        input = et
+        val mic = Button(this)
+        mic.text = "🎤"
+        mic.setOnClickListener { startVoice() }
+        val sendBtn = Button(this)
+        sendBtn.text = "➤"
+        sendBtn.setOnClickListener { sendMessage() }
+        sendButton = sendBtn
+        val row = LinearLayout(this)
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(dp(8), 0, dp(8), 0)
+        row.addView(mic)
+        row.addView(et, LinearLayout.LayoutParams(0, WRAP, 1f))
+        row.addView(sendBtn)
+        col.addView(row)
+        content.addView(col)
+        scrollDown()
+    }
+
+    private fun setBusy(busy: Boolean) {
+        avatar.setPose(if (busy) "typing" else "idle")
+        status.text = if (busy) "Думаю…" else "Готов помочь"
+    }
+
+    private fun sendMessage() {
+        val q = input?.text?.toString()?.trim() ?: ""
+        if (q.isEmpty()) return
+        val key = prefs().getString("key", "") ?: ""
+        if (key.isBlank()) {
+            Toast.makeText(this, "Сначала вставь API-ключ: меню ☰ → API-ключ", Toast.LENGTH_LONG).show()
+            return
+        }
+        input?.setText("")
+        messages.add(Pair(true, q))
+        chatLog?.addView(bubble(true, q))
+        val wait = bubble(false, "Думаю…")
+        chatLog?.addView(wait)
+        scrollDown()
+        sendButton?.isEnabled = false
+        setBusy(true)
+        Thread {
+            var ok = true
+            val reply = try {
+                Gemini.ask(key, q)
+            } catch (e: Exception) {
+                ok = false
+                "Ошибка: ${e.message}"
+            }
+            runOnUiThread {
+                setBusy(false)
+                sendButton?.isEnabled = true
+                wait.text = reply
+                messages.add(Pair(false, reply))
+                scrollDown()
+                if (ok) BearService.instance?.say(reply)
+            }
+        }.start()
+    }
+
+    private fun startVoice() {
+        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+        status.text = "Слушаю…"
+        try {
+            startActivityForResult(i, 1)
+        } catch (e: Exception) {
+            status.text = "Готов помочь"
+            Toast.makeText(this, "Голосовой ввод недоступен", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        status.text = "Готов помочь"
+        if (requestCode == 1 && resultCode == RESULT_OK) {
+            val t = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (!t.isNullOrBlank()) {
+                input?.setText(t)
+                sendMessage()
+            }
+        }
+    }
+
+    private fun showFeed() {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(12), dp(8), dp(12), dp(8))
+        val head = TextView(this)
+        head.text = "Что медвежонок услышал"
+        head.textSize = 18f
+        col.addView(head)
+        val list = LinearLayout(this)
+        list.orientation = LinearLayout.VERTICAL
+        val items = Feed.load(this)
+        if (items.isEmpty()) {
+            val empty = TextView(this)
+            empty.text = "Пока пусто. Когда придут уведомления, они появятся здесь."
+            empty.setPadding(0, dp(12), 0, 0)
+            list.addView(empty)
+        }
+        for (line in items) {
+            val tv = TextView(this)
+            tv.text = line
+            tv.textSize = 14f
+            tv.setPadding(0, dp(6), 0, dp(6))
+            list.addView(tv)
+        }
+        val sc = ScrollView(this)
+        sc.addView(list)
+        col.addView(sc, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        val clear = Button(this)
+        clear.text = "Очистить ленту"
+        clear.setOnClickListener {
+            Feed.clear(this)
+            selectTab(1)
+        }
+        col.addView(clear)
+        content.addView(col)
+    }
+
+    private fun showIntegrations() {
+        integrations = true
+        highlight(-1)
+        content.removeAllViews()
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(16), dp(8), dp(16), dp(16))
+        val head = TextView(this)
+        head.text = "Интеграции и доступы"
+        head.textSize = 20f
+        head.setPadding(0, 0, 0, dp(8))
+        col.addView(head)
+
+        fun row(ok: Boolean, label: String, action: String, onClick: () -> Unit) {
+            val r = LinearLayout(this)
+            r.gravity = Gravity.CENTER_VERTICAL
+            val tv = TextView(this)
+            tv.text = (if (ok) "✅ " else "❌ ") + label
+            tv.textSize = 15f
+            r.addView(tv, LinearLayout.LayoutParams(0, WRAP, 1f))
+            if (!ok) {
+                val b = Button(this)
+                b.text = action
+                b.setOnClickListener { onClick() }
+                r.addView(b)
+            }
+            col.addView(r)
+        }
+
+        row(Settings.canDrawOverlays(this), "Поверх других приложений", "Включить") {
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+            )
+        }
+        row(NotifListener.connected, "Доступ к уведомлениям", "Включить") {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        }
+        row(BearService.instance != null, "Служба медвежонка", "Запустить") {
+            startForegroundService(Intent(this, BearService::class.java))
+        }
+        row(!(prefs().getString("key", "") ?: "").isBlank(), "Ключ Gemini", "Вставить") {
+            openPanel("key")
+        }
+        row(
+            checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED,
+            "Контакты", "Разрешить"
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 10)
+        }
+        row(
+            checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED,
+            "Звонки", "Разрешить"
+        ) {
+            requestPermissions(
+                arrayOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG),
+                11
+            )
+        }
+        row(packageManager.canRequestPackageInstalls(), "Установка обновлений", "Включить") {
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+            )
+        }
+
+        val note = TextView(this)
+        note.text = "\n🔋 На Xiaomi включи «Автозапуск» и «Нет ограничений» в экономии заряда для Bear Assistant, иначе система усыпляет приложение."
+        note.textSize = 14f
+        col.addView(note)
+        val appBtn = Button(this)
+        appBtn.text = "Открыть настройки приложения"
+        appBtn.setOnClickListener {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+            )
+        }
+        col.addView(appBtn)
+
+        val sc = ScrollView(this)
+        sc.addView(col)
+        content.addView(sc)
+    }
+}
