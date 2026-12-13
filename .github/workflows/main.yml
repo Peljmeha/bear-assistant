@@ -29,8 +29,8 @@ jobs:
       - name: Show errors
         if: failure()
         run: |
-                    grep '^e: ' build.log | while IFS= read -r line; do echo "::error::$line"; done
-          grep -A8 'What went wrong' build.log | while IFS= read -r line; do echo "::error::$line"; done
+          grep '^e: ' build.log | while IFS= read -r line; do echo "::error::$line"; done || true
+          grep -A8 'What went wrong' build.log | while IFS= read -r line; do echo "::error::$line"; done || true
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
