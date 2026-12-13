@@ -1,4 +1,3 @@
-package com.bear.assistant
 
 object Avatars {
     class Item(
@@ -10,6 +9,7 @@ object Avatars {
 
     val all = listOf(
         Item("bear1", "Кристальный мишка", "🐻", "bear1"),
+        Item("unicorn", "Кристальный единорог", "🦄", "unicorn"),
         Item("panda", "Панда", "🐼"),
         Item("fox", "Лисёнок", "🦊"),
         Item("cat", "Котик", "🐱"),
