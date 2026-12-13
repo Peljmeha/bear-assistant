@@ -20,6 +20,11 @@
             <category android:name="android.intent.category.LAUNCHER"/>
         </intent>
     </queries>
+            <activity
+            android:name=".HomeActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar"
+            android:windowSoftInputMode="adjustResize"/>
 
     <application
         android:name=".App"
