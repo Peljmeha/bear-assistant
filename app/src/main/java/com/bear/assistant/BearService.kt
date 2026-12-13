@@ -100,7 +100,7 @@ class BearService : Service() {
         handler.postDelayed(idleRunnable, 5000)
     }
 
-    fun onNotification(title: String, text: String) {
+    fun onNotification(title: String, text: String) {        Feed.add(this, java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date()) + "  " + listOf(title, text).filter { it.isNotBlank() }.joinToString(": "))
         if (quiet()) return
         val phrase = listOf("Уведомление", title, text)
             .filter { it.isNotBlank() }
@@ -231,7 +231,7 @@ class BearService : Service() {
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
                         startActivity(
-                            Intent(this, PanelActivity::class.java)
+                            Intent(this, HomeActivity::class.java)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         )
                     } else {
