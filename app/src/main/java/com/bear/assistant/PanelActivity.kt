@@ -16,6 +16,7 @@ import android.widget.TextView
 
 class PanelActivity : Activity() {
     private var screen = "menu"
+    private var direct = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(
@@ -24,7 +25,19 @@ class PanelActivity : Activity() {
             else android.R.style.Theme_Material_Light_Dialog
         )
         super.onCreate(savedInstanceState)
-        if (savedInstanceState?.getString("screen") == "settings") showSettings() else showMenu()
+        direct = intent.hasExtra("open")
+        val open = if (savedInstanceState != null) savedInstanceState.getString("screen")
+        else intent.getStringExtra("open")
+        when (open) {
+            "settings" -> showSettings()
+            "avatars" -> showAvatars()
+            "update" -> showUpdate()
+            "key" -> {
+                show(column())
+                askKey()
+            }
+            else -> showMenu()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -65,6 +78,10 @@ class PanelActivity : Activity() {
     }
 
     private fun showMenu() {
+        if (direct) {
+            finish()
+            return
+        }
         screen = "menu"
         val c = column()
         val av = AvatarView(this, dp(120))
@@ -98,6 +115,7 @@ class PanelActivity : Activity() {
                 p.edit().putString("key", et.text.toString().trim()).apply()
             }
             .setNegativeButton("Отмена", null)
+            .setOnDismissListener { if (direct) finish() }
             .show()
     }
 
@@ -151,6 +169,15 @@ class PanelActivity : Activity() {
             "\nПоследнее уведомление: " + NotifListener.lastInfo
         c.addView(diag)
         c.addView(btn("🔊 Проверить голос") { BearService.instance?.say("Проверка голоса") })
+        c.addView(btn("🔄 Переподключить уведомления") {
+            try {
+                android.service.notification.NotificationListenerService.requestRebind(
+                    android.content.ComponentName(this, NotifListener::class.java)
+                )
+            } catch (e: Exception) {
+            }
+            startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        })
 
         val theme = CheckBox(this)
         theme.text = "🌙 Тёмная тема (выключено: белая)"
@@ -225,6 +252,6 @@ class PanelActivity : Activity() {
     }
 
     override fun onBackPressed() {
-        if (screen != "menu") showMenu() else super.onBackPressed()
+        if (screen != "menu" && !direct) showMenu() else super.onBackPressed()
     }
 }
