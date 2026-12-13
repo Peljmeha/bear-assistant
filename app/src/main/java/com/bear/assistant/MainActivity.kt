@@ -46,6 +46,9 @@ class MainActivity : Activity() {
         if (enabled == null || !enabled.contains(packageName)) {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
+                if (enabled != null && enabled.contains(packageName)) {
+            startActivity(Intent(this, HomeActivity::class.java))
+        }
         finish()
-    }
+
 }
