@@ -41,6 +41,7 @@ class HomeActivity : Activity() {
     private var chatScroll: ScrollView? = null
     private var sendButton: Button? = null
     private var input: EditText? = null
+    private var browser: MiniBrowser? = null
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -67,6 +68,12 @@ class HomeActivity : Activity() {
         titleView.text = Persona.name(this)
         updateMuteIcon()
         if (integrations) showIntegrations()
+    }
+
+    override fun onDestroy() {
+        browser?.destroy()
+        browser = null
+        super.onDestroy()
     }
 
     private fun updateMuteIcon() {
@@ -263,7 +270,7 @@ class HomeActivity : Activity() {
         chatLog = log
         chatScroll = sc
         if (messages.isEmpty()) {
-            log.addView(bubble(false, "Привет! Спроси меня о чём-нибудь 🐻"))
+            log.addView(bubble(false, "Привет! Спроси меня о чём-нибудь 🐻 Чтобы поискать в интернете, напиши «найди в интернете …»"))
         }
         for ((u, m) in messages) log.addView(bubble(u, m))
         col.addView(sc, LinearLayout.LayoutParams(MATCH, 0, 1f))
@@ -336,6 +343,17 @@ class HomeActivity : Activity() {
             Toast.makeText(this, "Сначала вставь API-ключ: меню ☰ → API-ключ", Toast.LENGTH_LONG).show()
             return
         }
+
+        val first = low.substringBefore(' ')
+        if (first in listOf("найди", "поищи", "загугли", "погугли") && low.length > first.length + 1) {
+            var query = q.substring(first.length).trim()
+            if (query.lowercase().startsWith("в интернете")) query = query.substring(11).trim()
+            if (query.isNotBlank()) {
+                webSearch(q, query, key)
+                return
+            }
+        }
+
         input?.setText("")
         messages.add(Pair(true, q))
         chatLog?.addView(bubble(true, q))
@@ -362,6 +380,84 @@ class HomeActivity : Activity() {
                 if (ok) BearService.instance?.say(reply)
             }
         }.start()
+    }
+
+    private fun finishWeb(wait: TextView, shown: String, ok: Boolean, spoken: String) {
+        setBusy(false)
+        sendButton?.isEnabled = true
+        wait.text = shown
+        messages.add(Pair(false, shown))
+        scrollDown()
+        if (ok) BearService.instance?.say(spoken)
+    }
+
+    private fun webSearch(original: String, query: String, key: String) {
+        input?.setText("")
+        messages.add(Pair(true, original))
+        chatLog?.addView(bubble(true, original))
+        browser?.destroy()
+        val b = MiniBrowser(this)
+        browser = b
+        chatLog?.addView(b.view)
+        val wait = bubble(false, "Ищу в интернете…")
+        chatLog?.addView(wait)
+        scrollDown()
+        sendButton?.isEnabled = false
+        setBusy(true)
+        status.text = "Ищу в интернете…"
+        val appCtx = applicationContext
+
+        b.search(query) { hits ->
+            if (hits.isEmpty()) {
+                b.finish("🌐 Ничего не найдено")
+                val msg = "Не удалось получить результаты поиска. Попробуй переформулировать запрос."
+                finishWeb(wait, msg, false, msg)
+                return@search
+            }
+            val pages = hits.take(3)
+            val collected = StringBuilder()
+            val sources = ArrayList<String>()
+
+            fun next(i: Int) {
+                if (i >= pages.size) {
+                    b.finish("✅ Прочитано страниц: ${sources.size}")
+                    wait.text = "Думаю над ответом…"
+                    status.text = "Думаю над ответом…"
+                    Thread {
+                        var ok = true
+                        val reply = try {
+                            Gemini.ask(appCtx, key, original, collected.toString())
+                        } catch (e: Exception) {
+                            ok = false
+                            "Ошибка: ${e.message}"
+                        }
+                        val full = if (ok && sources.isNotEmpty())
+                            reply + "\n\nИсточники:\n" + sources.joinToString("\n")
+                        else reply
+                        runOnUiThread { finishWeb(wait, full, ok, reply) }
+                    }.start()
+                    return
+                }
+                val h = pages[i]
+                val host = Uri.parse(h.url).host ?: h.url
+                wait.text = "Читаю (${i + 1}/${pages.size}): $host"
+                status.text = "Читаю: $host"
+                b.read(h.url, host) { text ->
+                    val n = sources.size + 1
+                    if (text.length > 200) {
+                        collected.append("[").append(n).append("] ").append(h.title)
+                            .append(" (").append(h.url).append(")\n").append(text).append("\n\n")
+                        sources.add("$n. ${h.url}")
+                    } else if (h.snippet.isNotBlank()) {
+                        collected.append("[").append(n).append("] ").append(h.title)
+                            .append(" (").append(h.url).append(")\n").append(h.snippet).append("\n\n")
+                        sources.add("$n. ${h.url}")
+                    }
+                    next(i + 1)
+                }
+            }
+            next(0)
+        }
     }
 
     private fun startVoice() {
@@ -463,105 +559,4 @@ class HomeActivity : Activity() {
         sc.addView(list)
         col.addView(sc, LinearLayout.LayoutParams(MATCH, 0, 1f))
         val add = Button(this)
-        add.text = "➕ Добавить факт"
-        add.setOnClickListener { askFact() }
-        col.addView(add)
-        content.addView(col)
-    }
-
-    private fun askFact() {
-        val et = EditText(this)
-        et.hint = "Например: я не ем орехи"
-        AlertDialog.Builder(this)
-            .setTitle("Что запомнить?")
-            .setView(et)
-            .setPositiveButton("Сохранить") { _, _ ->
-                Memory.add(this, et.text.toString())
-                selectTab(4)
-            }
-            .setNegativeButton("Отмена", null)
-            .show()
-    }
-
-    private fun showIntegrations() {
-        integrations = true
-        highlight(-1)
-        content.removeAllViews()
-        val col = LinearLayout(this)
-        col.orientation = LinearLayout.VERTICAL
-        col.setPadding(dp(16), dp(8), dp(16), dp(16))
-        val head = TextView(this)
-        head.text = "Интеграции и доступы"
-        head.textSize = 20f
-        head.setPadding(0, 0, 0, dp(8))
-        col.addView(head)
-
-        fun row(ok: Boolean, label: String, action: String, onClick: () -> Unit) {
-            val r = LinearLayout(this)
-            r.gravity = Gravity.CENTER_VERTICAL
-            val tv = TextView(this)
-            tv.text = (if (ok) "✅ " else "❌ ") + label
-            tv.textSize = 15f
-            r.addView(tv, LinearLayout.LayoutParams(0, WRAP, 1f))
-            if (!ok) {
-                val b = Button(this)
-                b.text = action
-                b.setOnClickListener { onClick() }
-                r.addView(b)
-            }
-            col.addView(r)
-        }
-
-        row(Settings.canDrawOverlays(this), "Поверх других приложений", "Включить") {
-            startActivity(
-                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
-            )
-        }
-        row(NotifListener.connected, "Доступ к уведомлениям", "Включить") {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        }
-        row(BearService.instance != null, "Служба медвежонка", "Запустить") {
-            startForegroundService(Intent(this, BearService::class.java))
-        }
-        row(!(prefs().getString("key", "") ?: "").isBlank(), "Ключ Gemini", "Вставить") {
-            openPanel("key")
-        }
-        row(
-            checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED,
-            "Контакты", "Разрешить"
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 10)
-        }
-        row(
-            checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED,
-            "Звонки", "Разрешить"
-        ) {
-            requestPermissions(
-                arrayOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG),
-                11
-            )
-        }
-        row(packageManager.canRequestPackageInstalls(), "Установка обновлений", "Включить") {
-            startActivity(
-                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
-            )
-        }
-
-        val note = TextView(this)
-        note.text = "\n🔋 На Xiaomi включи «Автозапуск» и «Нет ограничений» в экономии заряда для Bear Assistant, иначе система усыпляет приложение."
-        note.textSize = 14f
-        col.addView(note)
-        val appBtn = Button(this)
-        appBtn.text = "Открыть настройки приложения"
-        appBtn.setOnClickListener {
-            startActivity(
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
-            )
-        }
-        col.addView(appBtn)
-
-        val sc = ScrollView(this)
-        sc.addView(col)
-        content.addView(sc)
-    }
-}
+        add.text = 
