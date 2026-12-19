@@ -1,5 +1,6 @@
 package com.bear.assistant
 
+import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -12,11 +13,11 @@ object Gemini {
         JSONObject().put("role", role)
             .put("parts", JSONArray().put(JSONObject().put("text", text)))
 
-    fun ask(key: String, question: String): String {
+    fun ask(ctx: Context, key: String, question: String): String {
         while (history.length() > 30) history.remove(0)
         history.put(part("user", question))
         try {
-            val reply = call(key)
+            val reply = call(ctx, key)
             history.put(part("model", reply))
             return reply
         } catch (e: Exception) {
@@ -25,9 +26,8 @@ object Gemini {
         }
     }
 
-    private fun call(key: String): String {
-        val system = "Ты дружелюбный медвежонок-помощник на телефоне. " +
-            "Отвечай по-русски, кратко (1-3 предложения), простым текстом без markdown и списков."
+    private fun call(ctx: Context, key: String): String {
+        val system = Persona.systemPrompt(ctx)
         val body = JSONObject()
             .put(
                 "systemInstruction",
