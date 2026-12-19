@@ -57,7 +57,6 @@ class HomeActivity : Activity() {
         buildUi()
         selectTab(0)
     }
-
     override fun onResume() {
         super.onResume()
         if (prefs().getBoolean("dark", false) != darkAtStart) {
@@ -156,7 +155,6 @@ class HomeActivity : Activity() {
             t.setTypeface(null, if (k == index) Typeface.BOLD else Typeface.NORMAL)
         }
     }
-
     private fun selectTab(i: Int) {
         integrations = false
         highlight(i)
@@ -219,7 +217,6 @@ class HomeActivity : Activity() {
             .setNegativeButton("Отмена", null)
             .show()
     }
-
     private fun showPlaceholder(heading: String, message: String) {
         val c = LinearLayout(this)
         c.orientation = LinearLayout.VERTICAL
@@ -296,7 +293,6 @@ class HomeActivity : Activity() {
         content.addView(col)
         scrollDown()
     }
-
     private fun setBusy(busy: Boolean) {
         avatar.setPose(if (busy) "typing" else "idle")
         status.text = if (busy) "Думаю…" else "Готов помочь"
@@ -381,7 +377,6 @@ class HomeActivity : Activity() {
             }
         }.start()
     }
-
     private fun finishWeb(wait: TextView, shown: String, ok: Boolean, spoken: String) {
         setBusy(false)
         sendButton?.isEnabled = true
@@ -459,7 +454,6 @@ class HomeActivity : Activity() {
             next(0)
         }
     }
-
     private fun startVoice() {
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -559,4 +553,105 @@ class HomeActivity : Activity() {
         sc.addView(list)
         col.addView(sc, LinearLayout.LayoutParams(MATCH, 0, 1f))
         val add = Button(this)
-        add.text = 
+        add.text = "➕ Добавить факт"
+        add.setOnClickListener { askFact() }
+        col.addView(add)
+        content.addView(col)
+    }
+
+    private fun askFact() {
+        val et = EditText(this)
+        et.hint = "Например: я не ем орехи"
+        AlertDialog.Builder(this)
+            .setTitle("Что запомнить?")
+            .setView(et)
+            .setPositiveButton("Сохранить") { _, _ ->
+                Memory.add(this, et.text.toString())
+                selectTab(4)
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun showIntegrations() {
+        integrations = true
+        highlight(-1)
+        content.removeAllViews()
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(16), dp(8), dp(16), dp(16))
+        val head = TextView(this)
+        head.text = "Интеграции и доступы"
+        head.textSize = 20f
+        head.setPadding(0, 0, 0, dp(8))
+        col.addView(head)
+
+        fun row(ok: Boolean, label: String, action: String, onClick: () -> Unit) {
+            val r = LinearLayout(this)
+            r.gravity = Gravity.CENTER_VERTICAL
+            val tv = TextView(this)
+            tv.text = (if (ok) "✅ " else "❌ ") + label
+            tv.textSize = 15f
+            r.addView(tv, LinearLayout.LayoutParams(0, WRAP, 1f))
+            if (!ok) {
+                val b = Button(this)
+                b.text = action
+                b.setOnClickListener { onClick() }
+                r.addView(b)
+            }
+            col.addView(r)
+        }
+
+        row(Settings.canDrawOverlays(this), "Поверх других приложений", "Включить") {
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+            )
+        }
+        row(NotifListener.connected, "Доступ к уведомлениям", "Включить") {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        }
+        row(BearService.instance != null, "Служба медвежонка", "Запустить") {
+            startForegroundService(Intent(this, BearService::class.java))
+        }
+        row(!(prefs().getString("key", "") ?: "").isBlank(), "Ключ Gemini", "Вставить") {
+            openPanel("key")
+        }
+        row(
+            checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED,
+            "Контакты", "Разрешить"
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 10)
+        }
+        row(
+            checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED,
+            "Звонки", "Разрешить"
+        ) {
+            requestPermissions(
+                arrayOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG),
+                11
+            )
+        }
+        row(packageManager.canRequestPackageInstalls(), "Установка обновлений", "Включить") {
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+            )
+        }
+
+        val note = TextView(this)
+        note.text = "\n🔋 На Xiaomi включи «Автозапуск» и «Нет ограничений» в экономии заряда для Bear Assistant, иначе система усыпляет приложение."
+        note.textSize = 14f
+        col.addView(note)
+        val appBtn = Button(this)
+        appBtn.text = "Открыть настройки приложения"
+        appBtn.setOnClickListener {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+            )
+        }
+        col.addView(appBtn)
+
+        val sc = ScrollView(this)
+        sc.addView(col)
+        content.addView(sc)
+    }
+}
