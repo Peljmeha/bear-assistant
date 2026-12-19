@@ -36,6 +36,7 @@ class BearService : Service() {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var callReceiver: BroadcastReceiver? = null
+    private var volumeReceiver: BroadcastReceiver? = null
     private var ringing = false
     private var announced = false
     private val handler = Handler(Looper.getMainLooper())
@@ -61,6 +62,7 @@ class BearService : Service() {
         }
         if (bear == null) showBear()
         try { registerCalls() } catch (e: Exception) { }
+        try { registerVolume() } catch (e: Exception) { }
         return START_STICKY
     }
 
@@ -70,6 +72,15 @@ class BearService : Service() {
         } else {
             Toast.makeText(this, "Нет русского голоса: $text", Toast.LENGTH_LONG).show()
         }
+    }
+
+    fun stopSpeaking() {
+        tts?.stop()
+    }
+
+    fun refreshMute() {
+        val muted = getSharedPreferences("bear", MODE_PRIVATE).getBoolean("mute_all", false)
+        bear?.alpha = if (muted) 0.55f else 1f
     }
 
     private fun savedAvatar(): String =
@@ -84,6 +95,7 @@ class BearService : Service() {
     }
 
     private fun quiet(): Boolean {
+        if (getSharedPreferences("bear", MODE_PRIVATE).getBoolean("mute_all", false)) return true
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return true
         val nm = getSystemService(NotificationManager::class.java)
@@ -100,7 +112,12 @@ class BearService : Service() {
         handler.postDelayed(idleRunnable, 5000)
     }
 
-    fun onNotification(title: String, text: String) {        Feed.add(this, java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date()) + "  " + listOf(title, text).filter { it.isNotBlank() }.joinToString(": "))
+    fun onNotification(title: String, text: String) {
+        Feed.add(
+            this,
+            java.text.SimpleDateFormat("HH:mm", Locale.getDefault()).format(java.util.Date()) +
+                "  " + listOf(title, text).filter { it.isNotBlank() }.joinToString(": ")
+        )
         if (quiet()) return
         val phrase = listOf("Уведомление", title, text)
             .filter { it.isNotBlank() }
@@ -171,6 +188,25 @@ class BearService : Service() {
         callReceiver = r
     }
 
+    private fun registerVolume() {
+        if (volumeReceiver != null) return
+        val r = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                val type = i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
+                if (type == AudioManager.STREAM_MUSIC && tts?.isSpeaking == true) {
+                    tts?.stop()
+                }
+            }
+        }
+        val f = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(r, f, Context.RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(r, f)
+        }
+        volumeReceiver = r
+    }
+
     private fun startAsForeground() {
         val channelId = "bear"
         val nm = getSystemService(NotificationManager::class.java)
@@ -210,6 +246,20 @@ class BearService : Service() {
         var touchX = 0f
         var touchY = 0f
         var moved = false
+        var longPressed = false
+        val longRunnable = Runnable {
+            longPressed = true
+            val p = getSharedPreferences("bear", MODE_PRIVATE)
+            val now = !p.getBoolean("mute_all", false)
+            p.edit().putBoolean("mute_all", now).apply()
+            if (now) tts?.stop()
+            refreshMute()
+            Toast.makeText(
+                this,
+                if (now) "🔇 Уведомления не озвучиваются" else "🔊 Озвучка уведомлений включена",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
 
         view.setOnTouchListener { v, e ->
             when (e.action) {
@@ -219,21 +269,33 @@ class BearService : Service() {
                     touchX = e.rawX
                     touchY = e.rawY
                     moved = false
+                    longPressed = false
+                    handler.postDelayed(longRunnable, 700)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (e.rawX - touchX).toInt()
                     val dy = (e.rawY - touchY).toInt()
-                    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) moved = true
+                    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
+                        moved = true
+                        handler.removeCallbacks(longRunnable)
+                    }
                     params.x = startX + dx
                     params.y = startY + dy
                     wm.updateViewLayout(v, params)
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) {
-                        startActivity(
-                            Intent(this, HomeActivity::class.java)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
+                    handler.removeCallbacks(longRunnable)
+                    if (longPressed) {
+                        // долгое нажатие уже переключило тишину
+                    } else if (!moved) {
+                        if (tts?.isSpeaking == true) {
+                            tts?.stop()
+                        } else {
+                            startActivity(
+                                Intent(this, HomeActivity::class.java)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
                     } else {
                         val screenW = resources.displayMetrics.widthPixels
                         params.x = if (params.x + v.width / 2 < screenW / 2) 0 else screenW - v.width
@@ -246,6 +308,7 @@ class BearService : Service() {
 
         wm.addView(view, params)
         bear = view
+        refreshMute()
     }
 
     override fun onDestroy() {
@@ -253,6 +316,8 @@ class BearService : Service() {
         handler.removeCallbacksAndMessages(null)
         callReceiver?.let { unregisterReceiver(it) }
         callReceiver = null
+        volumeReceiver?.let { unregisterReceiver(it) }
+        volumeReceiver = null
         tts?.shutdown()
         tts = null
         bear?.let { wm.removeView(it) }
