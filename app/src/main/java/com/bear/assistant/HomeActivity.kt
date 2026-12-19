@@ -31,6 +31,8 @@ class HomeActivity : Activity() {
 
     private lateinit var avatar: AvatarView
     private lateinit var status: TextView
+    private lateinit var titleView: TextView
+    private lateinit var muteBtn: Button
     private lateinit var content: FrameLayout
     private lateinit var tabs: List<TextView>
     private var integrations = false
@@ -62,7 +64,13 @@ class HomeActivity : Activity() {
             return
         }
         avatar.setAvatar(prefs().getString("avatar_id", "bear1") ?: "bear1", false)
+        titleView.text = Persona.name(this)
+        updateMuteIcon()
         if (integrations) showIntegrations()
+    }
+
+    private fun updateMuteIcon() {
+        muteBtn.text = if (prefs().getBoolean("mute_all", false)) "🔇" else "🔊"
     }
 
     private fun buildUi() {
@@ -75,12 +83,27 @@ class HomeActivity : Activity() {
         val menuBtn = Button(this)
         menuBtn.text = "☰"
         menuBtn.setOnClickListener { showMenu() }
-        val title = TextView(this)
-        title.text = "Медвежонок"
-        title.textSize = 20f
-        title.setPadding(dp(12), 0, 0, 0)
+        titleView = TextView(this)
+        titleView.text = Persona.name(this)
+        titleView.textSize = 20f
+        titleView.setPadding(dp(12), 0, 0, 0)
+        muteBtn = Button(this)
+        updateMuteIcon()
+        muteBtn.setOnClickListener {
+            val now = !prefs().getBoolean("mute_all", false)
+            prefs().edit().putBoolean("mute_all", now).apply()
+            if (now) BearService.instance?.stopSpeaking()
+            BearService.instance?.refreshMute()
+            updateMuteIcon()
+            Toast.makeText(
+                this,
+                if (now) "Уведомления не озвучиваются" else "Озвучка уведомлений включена",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
         top.addView(menuBtn)
-        top.addView(title)
+        top.addView(titleView, LinearLayout.LayoutParams(0, WRAP, 1f))
+        top.addView(muteBtn)
         root.addView(top)
 
         avatar = AvatarView(this, dp(110))
@@ -134,21 +157,25 @@ class HomeActivity : Activity() {
         when (i) {
             0 -> showChat()
             1 -> showFeed()
-            2 -> showPlaceholder("💡 Идеи", "Здесь медвежонок будет предлагать идеи и подсказки. Появится вместе с памятью.")
+            2 -> showPlaceholder("💡 Идеи", "Здесь помощник будет предлагать идеи и подсказки. Появится позже.")
             3 -> showPlaceholder("✅ Цели", "Здесь будут твои задачи и напоминания. Скоро.")
-            else -> showPlaceholder("📚 Библиотека", "Здесь будет память медвежонка (что он о тебе знает) и заметки. Скоро.")
+            else -> showLibrary()
         }
     }
 
     private fun showMenu() {
-        val items = arrayOf("🔌 Интеграции", "🎭 Аватары", "🔑 API-ключ", "⚙️ Настройки", "⟳ Обновление")
+        val items = arrayOf(
+            "🔌 Интеграции", "🧸 Персонаж", "🎭 Аватары",
+            "🔑 API-ключ", "⚙️ Настройки", "⟳ Обновление"
+        )
         AlertDialog.Builder(this)
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> showIntegrations()
-                    1 -> openPanel("avatars")
-                    2 -> openPanel("key")
-                    3 -> openPanel("settings")
+                    1 -> showPersona()
+                    2 -> openPanel("avatars")
+                    3 -> openPanel("key")
+                    4 -> openPanel("settings")
                     else -> openPanel("update")
                 }
             }
@@ -157,6 +184,33 @@ class HomeActivity : Activity() {
 
     private fun openPanel(what: String) {
         startActivity(Intent(this, PanelActivity::class.java).putExtra("open", what))
+    }
+
+    private fun showPersona() {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(20), dp(8), dp(20), 0)
+        val n = EditText(this)
+        n.hint = "Имя помощника"
+        n.setText(Persona.name(this))
+        val s = EditText(this)
+        s.hint = "Характер (например: строгий и краткий)"
+        s.setText(Persona.style(this))
+        val r = EditText(this)
+        r.hint = "Твои правила (например: зови меня по имени)"
+        r.setText(Persona.rules(this))
+        col.addView(n)
+        col.addView(s)
+        col.addView(r)
+        AlertDialog.Builder(this)
+            .setTitle("Персонаж")
+            .setView(col)
+            .setPositiveButton("Сохранить") { _, _ ->
+                Persona.save(this, n.text.toString(), s.text.toString(), r.text.toString())
+                titleView.text = Persona.name(this)
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
     }
 
     private fun showPlaceholder(heading: String, message: String) {
@@ -241,9 +295,42 @@ class HomeActivity : Activity() {
         status.text = if (busy) "Думаю…" else "Готов помочь"
     }
 
+    private fun localReply(q: String, answer: String) {
+        messages.add(Pair(true, q))
+        chatLog?.addView(bubble(true, q))
+        messages.add(Pair(false, answer))
+        chatLog?.addView(bubble(false, answer))
+        scrollDown()
+        BearService.instance?.say(answer)
+    }
+
     private fun sendMessage() {
         val q = input?.text?.toString()?.trim() ?: ""
         if (q.isEmpty()) return
+        val low = q.lowercase()
+
+        if (low == "забудь всё" || low == "забудь все") {
+            input?.setText("")
+            Memory.clear(this)
+            localReply(q, "Хорошо, всё забыл.")
+            return
+        }
+        if (low.startsWith("запомни") && (low.length == 7 || !low[7].isLetter())) {
+            input?.setText("")
+            var fact = q.substring(7).trim()
+            if (fact.startsWith(":") || fact.startsWith(",") || fact.startsWith("-")) {
+                fact = fact.substring(1).trim()
+            }
+            if (fact.lowercase().startsWith("что ")) fact = fact.substring(4).trim()
+            if (fact.isBlank()) {
+                localReply(q, "Что именно запомнить?")
+            } else {
+                Memory.add(this, fact)
+                localReply(q, "Запомнил: $fact")
+            }
+            return
+        }
+
         val key = prefs().getString("key", "") ?: ""
         if (key.isBlank()) {
             Toast.makeText(this, "Сначала вставь API-ключ: меню ☰ → API-ключ", Toast.LENGTH_LONG).show()
@@ -257,10 +344,11 @@ class HomeActivity : Activity() {
         scrollDown()
         sendButton?.isEnabled = false
         setBusy(true)
+        val appCtx = applicationContext
         Thread {
             var ok = true
             val reply = try {
-                Gemini.ask(key, q)
+                Gemini.ask(appCtx, key, q)
             } catch (e: Exception) {
                 ok = false
                 "Ошибка: ${e.message}"
@@ -336,6 +424,63 @@ class HomeActivity : Activity() {
         }
         col.addView(clear)
         content.addView(col)
+    }
+
+    private fun showLibrary() {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(12), dp(8), dp(12), dp(8))
+        val head = TextView(this)
+        head.text = "Что я о тебе помню"
+        head.textSize = 18f
+        col.addView(head)
+        val list = LinearLayout(this)
+        list.orientation = LinearLayout.VERTICAL
+        val facts = Memory.load(this)
+        if (facts.isEmpty()) {
+            val empty = TextView(this)
+            empty.text = "Пока ничего. Напиши в чате «запомни, что …» или нажми «Добавить»."
+            empty.setPadding(0, dp(12), 0, 0)
+            list.addView(empty)
+        }
+        for ((i, f) in facts.withIndex()) {
+            val r = LinearLayout(this)
+            r.gravity = Gravity.CENTER_VERTICAL
+            val tv = TextView(this)
+            tv.text = "• $f"
+            tv.textSize = 15f
+            val del = Button(this)
+            del.text = "✕"
+            del.setOnClickListener {
+                Memory.remove(this, i)
+                selectTab(4)
+            }
+            r.addView(tv, LinearLayout.LayoutParams(0, WRAP, 1f))
+            r.addView(del)
+            list.addView(r)
+        }
+        val sc = ScrollView(this)
+        sc.addView(list)
+        col.addView(sc, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        val add = Button(this)
+        add.text = "➕ Добавить факт"
+        add.setOnClickListener { askFact() }
+        col.addView(add)
+        content.addView(col)
+    }
+
+    private fun askFact() {
+        val et = EditText(this)
+        et.hint = "Например: я не ем орехи"
+        AlertDialog.Builder(this)
+            .setTitle("Что запомнить?")
+            .setView(et)
+            .setPositiveButton("Сохранить") { _, _ ->
+                Memory.add(this, et.text.toString())
+                selectTab(4)
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
     }
 
     private fun showIntegrations() {
