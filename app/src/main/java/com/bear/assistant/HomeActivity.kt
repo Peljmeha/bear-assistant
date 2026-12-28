@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.RecognizerIntent
@@ -20,6 +21,11 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 class HomeActivity : Activity() {
     companion object {
@@ -57,6 +63,7 @@ class HomeActivity : Activity() {
         buildUi()
         selectTab(0)
     }
+
     override fun onResume() {
         super.onResume()
         if (prefs().getBoolean("dark", false) != darkAtStart) {
@@ -155,6 +162,7 @@ class HomeActivity : Activity() {
             t.setTypeface(null, if (k == index) Typeface.BOLD else Typeface.NORMAL)
         }
     }
+
     private fun selectTab(i: Int) {
         integrations = false
         highlight(i)
@@ -163,7 +171,7 @@ class HomeActivity : Activity() {
             0 -> showChat()
             1 -> showFeed()
             2 -> showPlaceholder("💡 Идеи", "Здесь помощник будет предлагать идеи и подсказки. Появится позже.")
-            3 -> showPlaceholder("✅ Цели", "Здесь будут твои задачи и напоминания. Скоро.")
+            3 -> showGoals()
             else -> showLibrary()
         }
     }
@@ -217,6 +225,7 @@ class HomeActivity : Activity() {
             .setNegativeButton("Отмена", null)
             .show()
     }
+
     private fun showPlaceholder(heading: String, message: String) {
         val c = LinearLayout(this)
         c.orientation = LinearLayout.VERTICAL
@@ -267,7 +276,12 @@ class HomeActivity : Activity() {
         chatLog = log
         chatScroll = sc
         if (messages.isEmpty()) {
-            log.addView(bubble(false, "Привет! Спроси меня о чём-нибудь 🐻 Чтобы поискать в интернете, напиши «найди в интернете …»"))
+            log.addView(
+                bubble(
+                    false,
+                    "Привет! Спроси меня о чём-нибудь 🐻\nПоискать в интернете: «найди в интернете …»\nНапоминание: «напомни завтра в 9 позвонить маме»"
+                )
+            )
         }
         for ((u, m) in messages) log.addView(bubble(u, m))
         col.addView(sc, LinearLayout.LayoutParams(MATCH, 0, 1f))
@@ -293,6 +307,7 @@ class HomeActivity : Activity() {
         content.addView(col)
         scrollDown()
     }
+
     private fun setBusy(busy: Boolean) {
         avatar.setPose(if (busy) "typing" else "idle")
         status.text = if (busy) "Думаю…" else "Готов помочь"
@@ -340,6 +355,26 @@ class HomeActivity : Activity() {
             return
         }
 
+        val isReminder = (low.startsWith("напомни") && (low.length == 7 || !low[7].isLetter())) ||
+            low.startsWith("поставь напоминание")
+        if (isReminder) {
+            input?.setText("")
+            messages.add(Pair(true, q))
+            chatLog?.addView(bubble(true, q))
+            val wait = bubble(false, "Ставлю напоминание…")
+            chatLog?.addView(wait)
+            scrollDown()
+            createReminder(q, key) { msg, ok ->
+                wait.text = msg
+                messages.add(Pair(false, msg))
+                scrollDown()
+                BearService.instance?.say(
+                    if (ok) "Хорошо, напомню" else "Не получилось поставить напоминание"
+                )
+            }
+            return
+        }
+
         val first = low.substringBefore(' ')
         if (first in listOf("найди", "поищи", "загугли", "погугли") && low.length > first.length + 1) {
             var query = q.substring(first.length).trim()
@@ -377,6 +412,151 @@ class HomeActivity : Activity() {
             }
         }.start()
     }
+
+    private fun parseReminder(key: String, phrase: String): Pair<String, Long> {
+        val now = Date()
+        val loc = Locale("ru")
+        val date = SimpleDateFormat("yyyy-MM-dd", loc).format(now)
+        val dow = SimpleDateFormat("EEEE", loc).format(now)
+        val clock = SimpleDateFormat("HH:mm", loc).format(now)
+        val tz = TimeZone.getDefault().id
+        val system = "Ты разбираешь просьбы о напоминании. Сегодня $date ($dow), сейчас $clock, часовой пояс $tz. " +
+            "Верни ТОЛЬКО JSON без пояснений и без markdown: {\"text\":\"о чём напомнить\",\"time\":\"yyyy-MM-dd HH:mm\"}. " +
+            "В поле text убери слово «напомни» и указание времени. Если время суток не указано, поставь 09:00. " +
+            "Если из просьбы нельзя понять, что и когда, верни {\"error\":\"причина\"}."
+        val raw = Gemini.oneShot(key, system, phrase)
+        val s = raw.indexOf('{')
+        val e = raw.lastIndexOf('}')
+        if (s < 0 || e <= s) throw Exception("не удалось разобрать ответ")
+        val o = JSONObject(raw.substring(s, e + 1))
+        if (o.has("error")) throw Exception(o.getString("error"))
+        val text = o.getString("text")
+        val t = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).parse(o.getString("time"))
+            ?: throw Exception("не понял время")
+        return Pair(text, t.time)
+    }
+
+    private fun createReminder(phrase: String, key: String, onDone: (String, Boolean) -> Unit) {
+        val appCtx = applicationContext
+        Thread {
+            var msg = ""
+            var ok = true
+            try {
+                val (text, time) = parseReminder(key, phrase)
+                if (time <= System.currentTimeMillis()) throw Exception("это время уже прошло")
+                val item = Reminders.add(appCtx, text, time)
+                val whenStr = SimpleDateFormat("d MMMM, HH:mm", Locale("ru")).format(Date(item.time))
+                msg = "⏰ Напомню $whenStr: ${item.text}"
+                if (!Reminders.canExact(appCtx)) {
+                    msg += "\n(Точные будильники не разрешены, сработает с небольшой задержкой.)"
+                }
+            } catch (e: Exception) {
+                ok = false
+                msg = "Не получилось поставить напоминание: ${e.message}"
+            }
+            runOnUiThread {
+                if (ok) ensureReminderPermissions()
+                onDone(msg, ok)
+            }
+        }.start()
+    }
+
+    private fun ensureReminderPermissions() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 20)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 31 && !Reminders.canExact(this) && !prefs().getBoolean("asked_exact", false)) {
+            prefs().edit().putBoolean("asked_exact", true).apply()
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName"))
+                )
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    private fun showGoals() {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(12), dp(8), dp(12), dp(8))
+        val head = TextView(this)
+        head.text = "Напоминания и задачи"
+        head.textSize = 18f
+        col.addView(head)
+        val list = LinearLayout(this)
+        list.orientation = LinearLayout.VERTICAL
+        val items = Reminders.load(this)
+        if (items.isEmpty()) {
+            val empty = TextView(this)
+            empty.text = "Пока пусто. Напиши в чате «напомни завтра в 9 позвонить маме» или нажми «Добавить»."
+            empty.setPadding(0, dp(12), 0, 0)
+            list.addView(empty)
+        }
+        val fmt = SimpleDateFormat("d MMM, HH:mm", Locale("ru"))
+        val now = System.currentTimeMillis()
+        for (r in items) {
+            val row = LinearLayout(this)
+            row.gravity = Gravity.CENTER_VERTICAL
+            val tv = TextView(this)
+            val mark = if (r.done) "✅ " else if (r.time < now) "⚠️ " else "⏰ "
+            tv.text = mark + fmt.format(Date(r.time)) + "\n" + r.text
+            tv.textSize = 15f
+            tv.alpha = if (r.done) 0.5f else 1f
+            val okBtn = Button(this)
+            okBtn.text = if (r.done) "↩" else "✓"
+            okBtn.setOnClickListener {
+                Reminders.setDone(this, r.id, !r.done)
+                selectTab(3)
+            }
+            val del = Button(this)
+            del.text = "✕"
+            del.setOnClickListener {
+                Reminders.remove(this, r.id)
+                selectTab(3)
+            }
+            row.addView(tv, LinearLayout.LayoutParams(0, WRAP, 1f))
+            row.addView(okBtn)
+            row.addView(del)
+            list.addView(row)
+        }
+        val sc = ScrollView(this)
+        sc.addView(list)
+        col.addView(sc, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        val add = Button(this)
+        add.text = "➕ Добавить напоминание"
+        add.setOnClickListener { askReminder() }
+        col.addView(add)
+        content.addView(col)
+    }
+
+    private fun askReminder() {
+        val key = prefs().getString("key", "") ?: ""
+        if (key.isBlank()) {
+            Toast.makeText(this, "Сначала вставь API-ключ: меню ☰ → API-ключ", Toast.LENGTH_LONG).show()
+            return
+        }
+        val et = EditText(this)
+        et.hint = "Например: завтра в 9 позвонить маме"
+        AlertDialog.Builder(this)
+            .setTitle("О чём и когда напомнить?")
+            .setView(et)
+            .setPositiveButton("Поставить") { _, _ ->
+                val phrase = et.text.toString().trim()
+                if (phrase.isNotEmpty()) {
+                    createReminder("напомни $phrase", key) { msg, _ ->
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                        selectTab(3)
+                    }
+                }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
     private fun finishWeb(wait: TextView, shown: String, ok: Boolean, spoken: String) {
         setBusy(false)
         sendButton?.isEnabled = true
@@ -454,6 +634,7 @@ class HomeActivity : Activity() {
             next(0)
         }
     }
+
     private fun startVoice() {
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -630,6 +811,14 @@ class HomeActivity : Activity() {
                 arrayOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG),
                 11
             )
+        }
+        row(Reminders.canExact(this), "Точные напоминания", "Разрешить") {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName"))
+                )
+            } catch (e: Exception) {
+            }
         }
         row(packageManager.canRequestPackageInstalls(), "Установка обновлений", "Включить") {
             startActivity(
