@@ -22,7 +22,7 @@ object Gemini {
         history.put(part("user", full))
         val idx = history.length() - 1
         try {
-            val reply = call(ctx, key)
+            val reply = post(key, Persona.systemPrompt(ctx), history)
             history.put(idx, part("user", question))
             history.put(part("model", reply))
             return reply
@@ -32,14 +32,18 @@ object Gemini {
         }
     }
 
-    private fun call(ctx: Context, key: String): String {
-        val system = Persona.systemPrompt(ctx)
+    fun oneShot(key: String, system: String, user: String): String {
+        val contents = JSONArray().put(part("user", user))
+        return post(key, system, contents)
+    }
+
+    private fun post(key: String, system: String, contents: JSONArray): String {
         val body = JSONObject()
             .put(
                 "systemInstruction",
                 JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system)))
             )
-            .put("contents", history)
+            .put("contents", contents)
 
         val conn = URL(
             "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
